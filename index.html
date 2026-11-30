@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>多数派ゲーム</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;font-family:"Hiragino Sans","Yu Gothic","Meiryo",sans-serif;background:#263B5A;color:#fff}
+#app{max-width:520px;margin:0 auto;padding:14px 16px 40px}
+.top{display:flex;justify-content:space-between;align-items:center;font-size:13px;opacity:.9}
+.title{font-size:26px;font-weight:800;text-align:center;margin:10px 0 4px;color:#FFE600;text-shadow:0 2px 0 #0006}
+.card{background:#fff;color:#263B5A;border-radius:18px;padding:18px;margin-top:14px;font-size:18px}
+.q{font-size:24px;font-weight:800;line-height:1.4;text-align:center}
+.btn{display:block;width:100%;border:0;border-radius:18px;color:#fff;font-weight:800;margin-top:14px;padding:22px 12px;font-size:30px;line-height:1.25;text-align:center}
+.btn small{display:block;font-size:13px;opacity:.9;font-weight:700}
+.A{background:#E5322B}.B{background:#1E5BD6}
+.dim{opacity:.35}
+.sel{outline:6px solid #FFE600}
+.msg{margin-top:12px;text-align:center;font-size:16px;font-weight:700}
+.ok{color:#8CFF9E}.warn{color:#FFD27F}.err{color:#FF9B9B}
+input{width:100%;font-size:22px;padding:14px;border-radius:12px;border:2px solid #9bb;margin-top:10px}
+.go{background:#FF9F1C;color:#fff;font-size:24px;font-weight:800;border:0;border-radius:14px;width:100%;padding:16px;margin-top:14px}
+.bar{display:flex;height:46px;border-radius:12px;overflow:hidden;margin:12px 0;font-weight:800;color:#fff}
+.bar div{display:flex;align-items:center;justify-content:center;min-width:34px}
+.big{font-size:30px;font-weight:800;text-align:center;margin-top:10px}
+.small{font-size:13px;color:#667;text-align:center;margin-top:8px}
+#net{min-height:20px;text-align:center;font-size:13px;margin-top:8px;color:#FFD27F}
+a.lnk{color:#cde;text-decoration:underline;font-size:12px}
+</style></head>
+<body><div id="app">
+<div class="top"><span>多数派ゲーム</span><span id="who"></span></div>
+<div class="title">究極の2択<br>マジョリティゲーム</div>
+<div id="screen"></div>
+<div id="net"></div>
+</div>
+<script>
+var API='https://script.google.com/macros/s/AKfycbwHb25R0VdJ53vPX4JIllVfpM87WxrLaK7X9bxmzrtuTgLPLpm1eUPK2zsWcNTHAVPKuw/exec';
+var KEY='majority_name';
+var me='', state=null, cur=null, pt=null, lastSig='';
+function $(id){return document.getElementById(id);}
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+function load(){try{return localStorage.getItem(KEY)||'';}catch(e){return '';}}
+function save(n){try{localStorage.setItem(KEY,n);}catch(e){}}
+
+function api(params){
+  var q=[];for(var k in params){q.push(k+'='+encodeURIComponent(params[k]));}
+  q.push('_='+Date.now()+Math.random().toString(36).slice(2,7));
+  var ctl=(typeof AbortController!=='undefined')?new AbortController():null;
+  var to=setTimeout(function(){if(ctl)ctl.abort();},20000);
+  return fetch(API+'?'+q.join('&'),{method:'GET',redirect:'follow',cache:'no-store',signal:ctl?ctl.signal:undefined})
+    .then(function(r){return r.text();})
+    .then(function(t){clearTimeout(to);var o=JSON.parse(t);if(o&&o.reason==='error')throw new Error('server');return o;});
+}
+function setNet(t){$('net').textContent=t||'';}
+function delay(n){return Math.min(8000,800*Math.pow(1.6,n))+Math.random()*1000;}
+
+function showName(err){
+  $('who').textContent='';
+  $('screen').innerHTML='<div class="card"><div style="font-weight:800;font-size:20px">はじめに、名前を入力してください</div>'+
+  '<div class="small" style="text-align:left">フルネームで入力（同姓同名の方は「山田太郎(関西)」のように）。<br>入力した名前で、あなたの回答を判別します。</div>'+
+  '<input id="nm" maxlength="30" autocomplete="name" placeholder="例：山田太郎">'+
+  '<div id="nmerr" class="err" style="margin-top:8px;font-weight:700">'+esc(err||'')+'</div>'+
+  '<button class="go" id="nmgo">次へ</button></div>';
+  $('nmgo').onclick=doJoin;
+}
+function doJoin(){
+  var v=($('nm').value||'').replace(/^\s+|\s+$/g,'');
+  if(!v){$('nmerr').textContent='名前を入力してください';return;}
+  $('nmgo').disabled=true;$('nmgo').textContent='登録中…';
+  var n=0;
+  (function go(){
+    api({action:'join',name:v}).then(function(r){
+      if(r&&r.ok){me=r.name;save(me);setNet('');lastSig='';render();poll();}
+      else{showName('名前を入力してください');}
+    }).catch(function(){
+      n++;setNet('通信が混み合っています。再送中…（'+n+'回目）');setTimeout(go,delay(n));
+    });
+  })();
+}
+function changeName(){ if(confirm('名前を変更しますか？（別の人として扱われます）')){me='';save('');cur=null;lastSig='';render();} }
+
+function choose(c){
+  if(!state||state.status!=='open')return;
+  var tk={round:state.round,choice:c,ts:Date.now(),st:'sending'};
+  cur=tk;lastSig='';render();
+  setTimeout(function(){attempt(tk,0);},Math.random()*2000);
+}
+function attempt(tk,n){
+  if(cur!==tk)return;
+  api({action:'answer',name:me,round:tk.round,choice:tk.choice,ts:tk.ts}).then(function(r){
+    if(cur!==tk)return;
+    if(r&&r.ok){tk.st='ok';setNet('');}
+    else{tk.st='late';setNet('');}
+    lastSig='';render();
+  }).catch(function(){
+    if(cur!==tk)return;
+    tk.st='retry';setNet('通信が混み合っています。再送中…（'+(n+1)+'回目）');lastSig='';render();
+    setTimeout(function(){attempt(tk,n+1);},delay(n+1));
+  });
+}
+
+function poll(){
+  if(!me)return;
+  api({action:'state',name:me}).then(function(s){
+    if(cur&&s.round!==cur.round){cur=null;}
+    state=s;render();sched();
+  }).catch(function(){sched();});
+}
+function sched(){clearTimeout(pt);pt=setTimeout(poll,2500+Math.random()*1500);}
+
+function statusLine(){
+  if(!cur||!state||cur.round!==state.round)return '';
+  if(cur.st==='ok')return '<div class="msg ok">✔ 送信完了：「'+cur.choice+'」で受け付けました（締切までは変更できます）</div>';
+  if(cur.st==='late')return '<div class="msg err">⚠ 締切に間に合いませんでした（今回は未回答になります）</div>';
+  if(cur.st==='retry')return '<div class="msg warn">送信できていません。自動で再送しています…</div>';
+  return '<div class="msg warn">送信中…</div>';
+}
+
+function render(){
+  if(!me){if(!$('nm'))showName();return;}
+  $('who').innerHTML=esc(me)+' <a class="lnk" href="#" onclick="changeName();return false;">変更</a>';
+  if(!state){$('screen').innerHTML='<div class="card"><div class="big">読み込み中…</div></div>';return;}
+  var s=state;
+  var sig=[s.status,s.round,cur?cur.choice+cur.st:'',s.result?JSON.stringify(s.result):'',s.me?JSON.stringify(s.me):''].join('|');
+  if(sig===lastSig)return;
+  lastSig=sig;
+  var h='';
+  if(s.status==='open'){
+    var chA=cur&&cur.round===s.round&&cur.choice==='A', chB=cur&&cur.round===s.round&&cur.choice==='B';
+    var dA=chB?' dim':'', dB=chA?' dim':'';
+    h='<div class="card"><div style="text-align:center;font-weight:800;color:#E5322B">第'+s.round+'問</div><div class="q">'+esc(s.q)+'</div></div>'+
+      '<button class="btn A'+dA+(chA?' sel':'')+'" onclick="choose(\'A\')">A<small>'+esc(s.a)+'</small></button>'+
+      '<button class="btn B'+dB+(chB?' sel':'')+'" onclick="choose(\'B\')">B<small>'+esc(s.b)+'</small></button>'+statusLine()+
+      '<div class="small" style="color:#cde">周りの5名までと相談してOK。締切までは選び直せます。</div>';
+  }else if(s.status==='grace'){
+    h='<div class="card"><div class="big">集計中…</div><div class="small">再送中の回答を待っています</div></div>'+statusLine();
+  }else if(s.status==='closed'&&s.result){
+    var r=s.result,t=r.a+r.b,pa=t?Math.round(r.a*100/t):50,pb=100-pa;
+    h='<div class="card"><div style="text-align:center;font-weight:800;color:#E5322B">第'+s.round+'問の結果</div>'+
+      '<div class="q" style="font-size:18px">'+esc(s.q)+'</div>'+
+      '<div class="bar"><div style="background:#E5322B;width:'+pa+'%">A '+r.a+'名</div><div style="background:#1E5BD6;width:'+pb+'%">B '+r.b+'名</div></div>'+
+      '<div class="small" style="color:#263B5A">A：'+esc(s.a)+'　／　B：'+esc(s.b)+'</div>'+
+      '<div class="big">'+(r.maj==='なし'?'同数！ 脱落なし':'多数派は「'+r.maj+'」！')+'</div>';
+    var m=s.me;
+    if(!m||!m.known){h+='<div class="big" style="font-size:20px;color:#888">あなたの名前では回答が見つかりませんでした</div>';}
+    else{
+      h+='<div class="small" style="color:#263B5A">あなたの回答：'+(m.ans?m.ans:'未回答')+'</div>';
+      h+=m.alive===1?'<div class="big" style="color:#1a9b3c">🎉 生き残り！</div>':'<div class="big" style="color:#777">😢 脱落…でも次も回答してね！</div>';
+    }
+    h+='<div class="small">生存者 '+r.alive+'名 ／ 参加 '+r.total+'名</div></div>';
+    if(r.finished){
+      h+='<div class="card" style="background:#FFE600"><div class="big">🏁 終了！ 生存者'+r.alive+'名</div><div class="small" style="color:#263B5A">'+((m&&m.alive===1)?'あなたは決勝の指示じゃんけんへ！司会の指示を待ってね':'指示じゃんけんの結果を見守ろう！')+'</div></div>';
+    }else{
+      h+='<div class="msg" style="color:#cde">次の問題をお待ちください…</div>';
+    }
+  }else{
+    h='<div class="card"><div class="big">まもなく開始！</div><div class="small" style="color:#263B5A">司会の合図があるまで、このままお待ちください。<br>問題が始まると、自動で画面が切り替わります。</div></div>';
+  }
+  $('screen').innerHTML=h;
+}
+
+me=load();
+if(me){render();poll();}else{showName();}
+</script></body></html>
